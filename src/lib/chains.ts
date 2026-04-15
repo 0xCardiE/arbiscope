@@ -212,13 +212,21 @@ async function readV3Price(
   token0: string,
 ): Promise<{ price: number } | null> {
   try {
-    const slot0Data = await client.readContract({
-      address: poolAddress,
-      abi: UNISWAP_V3_POOL_ABI,
-      functionName: "slot0",
-    });
+    const [slot0Data, inRangeLiquidity] = await Promise.all([
+      client.readContract({
+        address: poolAddress,
+        abi: UNISWAP_V3_POOL_ABI,
+        functionName: "slot0",
+      }),
+      client.readContract({
+        address: poolAddress,
+        abi: UNISWAP_V3_POOL_ABI,
+        functionName: "liquidity",
+      }),
+    ]);
     const sqrtPriceX96 = (slot0Data as unknown as [bigint])[0];
     if (sqrtPriceX96 === 0n) return null;
+    if ((inRangeLiquidity as bigint) === 0n) return null;
 
     const coinIsToken0 = token0.toLowerCase() === coinAddress.toLowerCase();
     const token0PriceInToken1 = sqrtPriceX96ToPrice(sqrtPriceX96, dec0, dec1);
@@ -525,12 +533,14 @@ export async function findV3Pairs(
         });
         if (poolAddr === "0x0000000000000000000000000000000000000000") continue;
 
-        const [slot0Data, token0Addr] = await Promise.all([
+        const [slot0Data, token0Addr, inRangeLiquidity] = await Promise.all([
           client.readContract({ address: poolAddr, abi: UNISWAP_V3_POOL_ABI, functionName: "slot0" }),
           client.readContract({ address: poolAddr, abi: UNISWAP_V3_POOL_ABI, functionName: "token0" }),
+          client.readContract({ address: poolAddr, abi: UNISWAP_V3_POOL_ABI, functionName: "liquidity" }),
         ]);
         const sqrtPriceX96 = (slot0Data as unknown as [bigint])[0];
         if (sqrtPriceX96 === 0n) continue;
+        if ((inRangeLiquidity as bigint) === 0n) continue;
 
         const isToken0 = tokenAddress.toLowerCase() === (token0Addr as string).toLowerCase();
         const token1Addr = isToken0 ? quote : tokenAddress;

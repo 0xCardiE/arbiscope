@@ -436,7 +436,9 @@ function ArbAnalysis({ pairs }: { pairs: Pair[] }) {
           </thead>
           <tbody>
             {combos.map((c, i) => {
-              const pairLabel = (p: Pair) =>
+              const pairName = (p: Pair) =>
+                `${p.token0_symbol}/${p.token1_symbol}`;
+              const pairMeta = (p: Pair) =>
                 `${p.chain} ${(p.fee_tier / 10000).toFixed(2)}%`;
 
               return (
@@ -447,11 +449,13 @@ function ArbAnalysis({ pairs }: { pairs: Pair[] }) {
                   }`}
                 >
                   <td className="px-3 py-2 text-xs">
-                    <span className="text-[var(--green)]">{pairLabel(c.buyPair)}</span>
+                    <span className="text-[var(--green)] font-medium">{pairName(c.buyPair)}</span>
+                    <div className="text-[var(--text-muted)]">{pairMeta(c.buyPair)}</div>
                     <div className="text-[var(--text-muted)] font-mono">${formatPrice(c.buyPair.latest_price!)}</div>
                   </td>
                   <td className="px-3 py-2 text-xs">
-                    <span className="text-[var(--red)]">{pairLabel(c.sellPair)}</span>
+                    <span className="text-[var(--red)] font-medium">{pairName(c.sellPair)}</span>
+                    <div className="text-[var(--text-muted)]">{pairMeta(c.sellPair)}</div>
                     <div className="text-[var(--text-muted)] font-mono">${formatPrice(c.sellPair.latest_price!)}</div>
                   </td>
                   <td className="px-3 py-2 text-right font-mono">
