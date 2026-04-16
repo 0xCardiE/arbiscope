@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
-import { takePriceSnapshot, takeFullSnapshot } from "@/lib/sync";
+import { takePriceSnapshot, takeFullSnapshot, refreshAllDecimals } from "@/lib/sync";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -18,6 +18,14 @@ export async function POST(req: NextRequest) {
        ORDER BY c.rank ASC`,
     )
     .all() as { id: string }[];
+
+  if (mode === "full") {
+    try {
+      await refreshAllDecimals();
+    } catch (e) {
+      console.error("[poll] Failed to refresh decimals:", e);
+    }
+  }
 
   let totalSnapshots = 0;
   const errors: string[] = [];

@@ -626,3 +626,141 @@ export async function getBlockNumber(chainId: string): Promise<bigint> {
   const client = getClient(chainId);
   return client.getBlockNumber();
 }
+
+// ── Quoter V2: on-chain swap simulation ─────────────────────────────────────
+
+const QUOTER_ABI = parseAbi([
+  "function quoteExactInputSingle((address tokenIn, address tokenOut, uint256 amountIn, uint24 fee, uint160 sqrtPriceLimitX96)) external returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)",
+]);
+
+export type QuoterResult = {
+  amountOut: bigint;
+  gasEstimate: number;
+};
+
+/**
+ * Call Uniswap V3 Quoter V2 to get a real executable quote for a swap.
+ * Returns null if the quote reverts (pool dead / no liquidity at tick).
+ */
+export async function quoteV3Swap(
+  chainId: string,
+  tokenIn: Address,
+  tokenOut: Address,
+  fee: number,
+  amountIn: bigint,
+): Promise<QuoterResult | null> {
+  const cfg = CHAINS.find((c) => c.id === chainId);
+  if (!cfg?.quoterV2) return null;
+
+  const client = getClient(chainId);
+  try {
+    const result = await client.simulateContract({
+      address: cfg.quoterV2 as Address,
+      abi: QUOTER_ABI,
+      functionName: "quoteExactInputSingle",
+      args: [{ tokenIn, tokenOut, amountIn, fee, sqrtPriceLimitX96: 0n }],
+    });
+    const [amountOut, , , gasEstimate] = result.result;
+    return { amountOut, gasEstimate: Number(gasEstimate) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verify an arbitrage opportunity on-chain.
+ *
+ * Given a buy pair and sell pair for the same coin:
+ * 1. Quote: inputUsd worth of quoteToken → coin on the buy pool
+ * 2. Quote: those coins → quoteToken on the sell pool
+ * 3. Return the real USD out and net profit
+ *
+ * Returns null if either leg reverts.
+ */
+export type ArbVerification = {
+  inputUsd: number;
+  coinReceived: number;
+  outputUsd: number;
+  netProfit: number;
+  gasCostUsd: number;
+  netAfterGas: number;
+  executable: boolean;
+};
+
+export async function verifyArbOnChain(
+  buyPair: { chain: string; pairAddress: string; token0: string; token1: string; dec0: number; dec1: number; feeTier: number; dex: string },
+  sellPair: { chain: string; pairAddress: string; token0: string; token1: string; dec0: number; dec1: number; feeTier: number; dex: string },
+  coinAddress: string,
+  inputUsd: number,
+): Promise<ArbVerification | null> {
+  // Only works for V3 pools (V2 doesn't have a quoter)
+  if (buyPair.dex !== "uniswap_v3" || sellPair.dex !== "uniswap_v3") return null;
+  // Only same-chain for now
+  if (buyPair.chain !== sellPair.chain) return null;
+
+  const chainId = buyPair.chain;
+  const cfg = CHAINS.find((c) => c.id === chainId);
+  if (!cfg) return null;
+
+  const coinLower = coinAddress.toLowerCase();
+
+  // Figure out the quote token for each pair
+  const buyQuoteAddr = buyPair.token0.toLowerCase() === coinLower ? buyPair.token1 : buyPair.token0;
+  const sellQuoteAddr = sellPair.token0.toLowerCase() === coinLower ? sellPair.token1 : sellPair.token0;
+  const buyQuoteDec = buyPair.token0.toLowerCase() === coinLower ? buyPair.dec1 : buyPair.dec0;
+  const coinDecBuy = buyPair.token0.toLowerCase() === coinLower ? buyPair.dec0 : buyPair.dec1;
+  const sellQuoteDec = sellPair.token0.toLowerCase() === coinLower ? sellPair.dec1 : sellPair.dec0;
+
+  const buyQuoteIsWeth = buyQuoteAddr.toLowerCase() === cfg.wethAddress.toLowerCase();
+  const sellQuoteIsWeth = sellQuoteAddr.toLowerCase() === cfg.wethAddress.toLowerCase();
+
+  let ethPrice = 1;
+  if (buyQuoteIsWeth || sellQuoteIsWeth) {
+    ethPrice = await getEthPriceUsd(chainId);
+    if (ethPrice <= 0) return null;
+  }
+
+  // Convert USD input to the buy pair's quote token amount
+  const inputInQuote = buyQuoteIsWeth ? inputUsd / ethPrice : inputUsd;
+  const inputRaw = BigInt(Math.floor(inputInQuote * 10 ** buyQuoteDec));
+  if (inputRaw <= 0n) return null;
+
+  // Leg 1: buy coin
+  const buyResult = await quoteV3Swap(
+    chainId,
+    buyQuoteAddr as Address,
+    coinAddress as Address,
+    buyPair.feeTier,
+    inputRaw,
+  );
+  if (!buyResult || buyResult.amountOut === 0n) return null;
+
+  const coinReceived = Number(formatUnits(buyResult.amountOut, coinDecBuy));
+
+  // Leg 2: sell coin
+  const sellResult = await quoteV3Swap(
+    chainId,
+    coinAddress as Address,
+    sellQuoteAddr as Address,
+    sellPair.feeTier,
+    buyResult.amountOut,
+  );
+  if (!sellResult) return null;
+
+  const outputInQuote = Number(formatUnits(sellResult.amountOut, sellQuoteDec));
+  const outputUsd = sellQuoteIsWeth ? outputInQuote * ethPrice : outputInQuote;
+
+  const netProfit = outputUsd - inputUsd;
+  const gasCostUsd = cfg.gasSwapUsd * 2;
+  const netAfterGas = netProfit - gasCostUsd;
+
+  return {
+    inputUsd,
+    coinReceived,
+    outputUsd,
+    netProfit,
+    gasCostUsd,
+    netAfterGas,
+    executable: outputUsd > 0.001,
+  };
+}

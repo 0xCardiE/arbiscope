@@ -226,9 +226,9 @@ export function CoinDetail({ coinId, onBack }: { coinId: string; onBack: () => v
                 <th className="text-left px-4 py-3">Chain</th>
                 <th className="text-left px-4 py-3">DEX</th>
                 <th className="text-left px-4 py-3">Pair</th>
-                <th className="text-right px-4 py-3">Fee</th>
                 <th className="text-right px-4 py-3">Price</th>
                 <th className="text-right px-4 py-3">Liquidity</th>
+                <th className="text-right px-4 py-3">Fee</th>
                 <th className="text-right px-4 py-3">Last Update</th>
                 <th className="text-center px-4 py-3">History</th>
                 <th className="text-center px-4 py-3">Links</th>
@@ -268,9 +268,6 @@ export function CoinDetail({ coinId, onBack }: { coinId: string; onBack: () => v
                     <td className="px-4 py-2.5 font-mono text-xs">
                       {pair.token0_symbol}/{pair.token1_symbol}
                     </td>
-                    <td className="px-4 py-2.5 text-right text-[var(--text-muted)]">
-                      {(pair.fee_tier / 10000).toFixed(2)}%
-                    </td>
                     <td className="px-4 py-2.5 text-right font-medium">
                       <span
                         className={
@@ -288,6 +285,9 @@ export function CoinDetail({ coinId, onBack }: { coinId: string; onBack: () => v
                       {pair.latest_liquidity
                         ? `$${pair.latest_liquidity.toLocaleString(undefined, { maximumFractionDigits: 0 })}`
                         : "—"}
+                    </td>
+                    <td className="px-4 py-2.5 text-right text-[var(--text-muted)]">
+                      {(pair.fee_tier / 10000).toFixed(2)}%
                     </td>
                     <td className="px-4 py-2.5 text-right text-[var(--text-muted)] text-xs">
                       {pair.latest_snapshot_at

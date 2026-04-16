@@ -5,6 +5,10 @@ import { getCoinsInRange, type CoinEntry } from "./coinlist";
 import { CONFIG, CHAINS } from "./config";
 import type { Address } from "viem";
 
+const ERC20_DECIMALS_ABI = [
+  { type: "function" as const, name: "decimals", inputs: [], outputs: [{ type: "uint8" }], stateMutability: "view" as const },
+] as const;
+
 const SUPPORTED_PLATFORMS: Record<string, string> = {
   ethereum: "ethereum",
   "arbitrum-one": "arbitrum",
@@ -40,10 +44,9 @@ async function resolveCoingeckoId(name: string): Promise<string | null> {
 
 async function resolveDecimals(pair: PairInfo, chainId: string): Promise<{ dec0: number; dec1: number }> {
   const client = getClient(chainId);
-  const ERC20_ABI = [{ type: "function" as const, name: "decimals", inputs: [], outputs: [{ type: "uint8" }], stateMutability: "view" as const }] as const;
   const [dec0, dec1] = await Promise.all([
-    client.readContract({ address: pair.token0 as Address, abi: ERC20_ABI, functionName: "decimals" }).then(Number).catch(() => 18),
-    client.readContract({ address: pair.token1 as Address, abi: ERC20_ABI, functionName: "decimals" }).then(Number).catch(() => 18),
+    client.readContract({ address: pair.token0 as Address, abi: ERC20_DECIMALS_ABI, functionName: "decimals" }).then(Number).catch(() => 18),
+    client.readContract({ address: pair.token1 as Address, abi: ERC20_DECIMALS_ABI, functionName: "decimals" }).then(Number).catch(() => 18),
   ]);
   return { dec0, dec1 };
 }
@@ -149,6 +152,25 @@ export async function* fullSync(): AsyncGenerator<SyncEvent> {
 
     if (existingPairs > 0) {
       upsertCoin.run(cgId, market.symbol, market.name, cgId, market.market_cap || 0, entry.rank, Date.now());
+
+      const pairsToFix = db
+        .prepare("SELECT id, chain, token0, token1 FROM pairs WHERE coin_id = ?")
+        .all(cgId) as { id: number; chain: string; token0: string; token1: string }[];
+      let decimalsFixed = 0;
+      for (const p of pairsToFix) {
+        try {
+          const client = getClient(p.chain);
+          const [d0, d1] = await Promise.all([
+            client.readContract({ address: p.token0 as Address, abi: ERC20_DECIMALS_ABI, functionName: "decimals" }).then(Number).catch(() => null),
+            client.readContract({ address: p.token1 as Address, abi: ERC20_DECIMALS_ABI, functionName: "decimals" }).then(Number).catch(() => null),
+          ]);
+          if (d0 != null && d1 != null) {
+            db.prepare("UPDATE pairs SET dec0 = ?, dec1 = ? WHERE id = ?").run(d0, d1, p.id);
+            decimalsFixed++;
+          }
+        } catch { /* skip pair on RPC failure */ }
+      }
+
       updatedCount++;
       yield {
         phase: "scanning",
@@ -157,7 +179,7 @@ export async function* fullSync(): AsyncGenerator<SyncEvent> {
         coinId: cgId,
         coinName: market.name,
         pairsFound: existingPairs,
-        message: `[${i + 1}/${total}] ${market.name}: ${existingPairs} pairs known, updated`,
+        message: `[${i + 1}/${total}] ${market.name}: ${existingPairs} pairs known, updated${decimalsFixed > 0 ? ` (${decimalsFixed} decimals refreshed)` : ""}`,
       };
       continue;
     }
@@ -338,6 +360,55 @@ export async function syncPairsForCoin(coinId: string): Promise<PairInfo[]> {
   }
 
   return allPairs;
+}
+
+/**
+ * Re-fetch on-chain decimals for every pair in the DB.
+ * Fixes pairs that were created before dec0/dec1 columns existed (defaulted to 18).
+ */
+export async function refreshAllDecimals(): Promise<number> {
+  const db = getDb();
+  const pairs = db
+    .prepare("SELECT id, chain, token0, token1, dec0, dec1 FROM pairs")
+    .all() as { id: number; chain: string; token0: string; token1: string; dec0: number; dec1: number }[];
+
+  const updateStmt = db.prepare("UPDATE pairs SET dec0 = ?, dec1 = ? WHERE id = ?");
+  let fixed = 0;
+
+  const byChain = new Map<string, typeof pairs>();
+  for (const p of pairs) {
+    const arr = byChain.get(p.chain) || [];
+    arr.push(p);
+    byChain.set(p.chain, arr);
+  }
+
+  for (const [chainId, chainPairs] of byChain) {
+    const client = getClient(chainId);
+    const batchSize = 20;
+    for (let i = 0; i < chainPairs.length; i += batchSize) {
+      const batch = chainPairs.slice(i, i + batchSize);
+      const results = await Promise.allSettled(
+        batch.map(async (p) => {
+          const [d0, d1] = await Promise.all([
+            client.readContract({ address: p.token0 as Address, abi: ERC20_DECIMALS_ABI, functionName: "decimals" }).then(Number),
+            client.readContract({ address: p.token1 as Address, abi: ERC20_DECIMALS_ABI, functionName: "decimals" }).then(Number),
+          ]);
+          return { id: p.id, d0, d1, oldD0: p.dec0, oldD1: p.dec1 };
+        }),
+      );
+      for (const r of results) {
+        if (r.status === "fulfilled" && (r.value.d0 !== r.value.oldD0 || r.value.d1 !== r.value.oldD1)) {
+          updateStmt.run(r.value.d0, r.value.d1, r.value.id);
+          fixed++;
+        }
+      }
+    }
+  }
+
+  if (fixed > 0) {
+    console.log(`[sync] Refreshed decimals for ${fixed} pairs`);
+  }
+  return fixed;
 }
 
 /**

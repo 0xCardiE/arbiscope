@@ -24,6 +24,16 @@ export type ArbProfitBreakdown = {
   effectiveSellPrice: number;
 };
 
+export type OnChainVerification = {
+  inputUsd: number;
+  coinReceived: number;
+  outputUsd: number;
+  netProfit: number;
+  gasCostUsd: number;
+  netAfterGas: number;
+  executable: boolean;
+};
+
 export type ArbitrageOpportunity = {
   coinId: string;
   coinSymbol: string;
@@ -37,6 +47,8 @@ export type ArbitrageOpportunity = {
   optimalTradeSize: number;
   optimalProfit: number;
   profitable: boolean;
+  verified?: OnChainVerification;
+  verifiedStatus: "real" | "phantom" | "unverified";
 };
 
 /**
@@ -217,6 +229,7 @@ export function findArbitrageOpportunities(
         optimalTradeSize: optimalSize,
         optimalProfit: maxProfit,
         profitable: maxProfit > 0,
+        verifiedStatus: "unverified",
       });
     }
   }
